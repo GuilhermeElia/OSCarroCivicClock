@@ -37,6 +37,37 @@ struct EngineState {
   float tempC = 0, rpm = 0, volt = 0, kmpl = 0, speed = 0;
 };
 
+// Falhas lidas do carro (OBD2, comando 03).
+#define DIAG_MAX 8
+struct DiagState {
+  bool has = false;            // ja conseguiu ler alguma vez
+  bool mil = false;            // luz de injecao acesa
+  uint8_t count = 0;           // quantas falhas o carro diz ter
+  uint8_t nCodes = 0;          // quantos codigos temos na lista
+  char codes[DIAG_MAX][6] = {{0}};
+  bool busy = false;           // lendo ou apagando
+  uint32_t stampMs = 0;        // quando leu pela ultima vez
+};
+
+struct GpsState {
+  bool present = false;        // chegou alguma frase do modulo
+  bool fix = false;
+  uint8_t sats = 0;
+  float speedKmh = 0;
+  double lat = 0, lon = 0;
+  uint32_t lastMs = 0;
+};
+
+// Lista de playlists do Spotify. Hoje so o modo demo preenche (veja o README).
+#define PL_MAX 6
+struct PlaylistState {
+  uint8_t n = 0;
+  uint8_t sel = 0;             // a que esta tocando
+  uint8_t scroll = 0;          // primeira linha visivel
+  char name[PL_MAX][28] = {{0}};
+  uint16_t count[PL_MAX] = {0};
+};
+
 struct CallState {
   bool active = false;
   uint32_t uid = 0;
@@ -56,6 +87,9 @@ struct AppState {
   MusicState music;
   NavState nav;
   EngineState engine;
+  DiagState diag;
+  GpsState gps;
+  PlaylistState pl;
   CallState call;
   AlertState alert;
 };

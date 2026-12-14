@@ -5,6 +5,8 @@
 static bool present = false;
 static bool down = false;
 static int sx, sy, lx, ly;
+static uint32_t downMs = 0;
+static bool holdFired = false;
 
 bool touch_init() {
   pinMode(TOUCH_RST, OUTPUT);
@@ -57,15 +59,24 @@ TouchEvt touch_poll() {
   int x, y;
   bool fingerOn = readRaw(x, y);
   if (fingerOn) {
-    if (!down) { down = true; sx = x; sy = y; }
+    if (!down) { down = true; holdFired = false; downMs = millis(); sx = x; sy = y; }
     lx = x; ly = y;
+    // dedo parado por um tempo = "segurar" (usado pra apagar as falhas)
+    if (!holdFired && millis() - downMs >= TOUCH_HOLD_MS && abs(lx - sx) < 18 && abs(ly - sy) < 18) {
+      holdFired = true;
+      ev.type = TOUCH_HOLD;
+      ev.x = lx; ev.y = ly;
+    }
     return ev;
   }
   if (down) {                 // dedo saiu: decide o que foi
     down = false;
+    if (holdFired) return ev;   // ja virou "segurar": nao conta como toque
     int dx = lx - sx, dy = ly - sy;
     if (abs(dx) > 50 && abs(dx) > abs(dy) * 3 / 2) {
       ev.type = (dx < 0) ? TOUCH_SWIPE_LEFT : TOUCH_SWIPE_RIGHT;
+    } else if (abs(dy) > 35 && abs(dy) > abs(dx) * 3 / 2) {
+      ev.type = (dy < 0) ? TOUCH_SWIPE_UP : TOUCH_SWIPE_DOWN;
     } else if (abs(dx) < 18 && abs(dy) < 18) {
       ev.type = TOUCH_TAP;
       ev.x = lx; ev.y = ly;

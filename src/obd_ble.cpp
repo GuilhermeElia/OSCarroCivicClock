@@ -12,7 +12,7 @@
 static NimBLEClient* cli = nullptr;
 static NimBLERemoteCharacteristic* chW = nullptr;
 static NimBLERemoteCharacteristic* chN = nullptr;
-static char rx[160];
+static char rx[256];
 static volatile size_t rxLen = 0;
 static volatile bool rxDone = false;
 
@@ -24,6 +24,10 @@ static void notifyCb(NimBLERemoteCharacteristic*, uint8_t* d, size_t n, bool) {
   }
   rx[rxLen] = 0;
 }
+
+static volatile bool wantRefresh = false, wantClear = false;
+void obd_diag_refresh() { wantRefresh = true; }
+void obd_diag_clear() { wantClear = true; }
 
 // Manda um comando e espera a resposta (o ELM327 termina com '>').
 static bool sendCmd(const char* cmd, uint32_t timeoutMs, char* out, size_t outN) {
@@ -37,6 +41,33 @@ static bool sendCmd(const char* cmd, uint32_t timeoutMs, char* out, size_t outN)
   if (!rxDone) return false;
   strlcpy(out, rx, outN);
   return true;
+}
+
+// Falhas do motor. "0101" diz se a luz de injecao esta acesa e quantas falhas existem (barato, serve
+// pra ver se mudou); "03" traz os codigos. Com full=true le os codigos mesmo sem mudanca.
+static void readDiag(bool full) {
+  char r[256];
+  uint8_t b[4];
+  if (!sendCmd("0101", 3000, r, sizeof(r)) || parseElm(r, "4101", b, 4) < 1) return;
+  bool mil = (b[0] & 0x80) != 0;
+  uint8_t cnt = b[0] & 0x7F;
+  bool changed;
+  {
+    Lock l;
+    changed = !S.diag.has || cnt != S.diag.count;
+    S.diag.mil = mil;
+    S.diag.count = cnt;
+    S.diag.has = true;
+    S.diag.stampMs = millis();
+    if (cnt == 0) S.diag.nCodes = 0;
+  }
+  if (cnt == 0 || !(changed || full)) return;
+  if (!sendCmd("03", 6000, r, sizeof(r))) return;
+  char codes[DIAG_MAX][6];
+  int n = parseDtcResponse(r, codes, DIAG_MAX);
+  Lock l;
+  S.diag.nCodes = n;
+  for (int i = 0; i < n; i++) strlcpy(S.diag.codes[i], codes[i], sizeof(S.diag.codes[i]));
 }
 
 static bool looksLikeObd(const std::string& name, bool hasSvc) {
@@ -94,13 +125,14 @@ static bool connectObd() {
 }
 
 static void obdTask(void*) {
-  char r[160];
+  char r[256];
   uint8_t b[4];
   float kmplEma = 0;
+  uint32_t lastDiag = 0;
   int fails = 0;
   for (;;) {
     if (!cli || !cli->isConnected()) {
-      { Lock l; S.engine = EngineState(); }
+      { Lock l; S.engine = EngineState(); S.diag = DiagState(); }
       if (!connectObd()) { delay(6000); continue; }
       // inicializa o ELM327; "0100" faz ele descobrir o protocolo do carro (pode levar ~10 s)
       sendCmd("ATZ", 2500, r, sizeof(r));
@@ -145,6 +177,23 @@ static void obdTask(void*) {
         S.engine.hasKmpl = false;
         kmplEma = 0;
       }
+    }
+
+    // diagnostico: olha de tempos em tempos e quando o usuario pede
+    if (wantClear) {
+      wantClear = false;
+      { Lock l; S.diag.busy = true; }
+      sendCmd("04", 6000, r, sizeof(r));          // o carro responde "44" quando apaga
+      readDiag(true);
+      { Lock l; S.diag.busy = false; }
+      lastDiag = millis();
+    } else if (wantRefresh || !lastDiag || millis() - lastDiag > DIAG_POLL_MS) {
+      bool manual = wantRefresh;
+      wantRefresh = false;
+      if (manual) { Lock l; S.diag.busy = true; }
+      readDiag(manual);
+      if (manual) { Lock l; S.diag.busy = false; }
+      lastDiag = millis();
     }
 
     fails = any ? 0 : fails + 1;

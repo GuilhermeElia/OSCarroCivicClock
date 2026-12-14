@@ -9,6 +9,7 @@
 #if !DEMO_MODE
 #include "ios_ble.h"
 #include "obd_ble.h"
+#include "gps.h"
 #endif
 
 static uint8_t screen = SC_CLOCK;
@@ -25,6 +26,27 @@ static void mediaCmd(uint8_t cmd) {
   ios_media_cmd(cmd);
 #endif
 }
+static void volumeCmd(bool up) {
+#if !DEMO_MODE
+  ios_media_cmd(up ? 5 : 6);          // AMS: 5 = volume +, 6 = volume -
+#else
+  (void)up;
+#endif
+}
+static void diagRefresh() {
+#if DEMO_MODE
+  Lock l; S.diag.stampMs = millis();
+#else
+  obd_diag_refresh();
+#endif
+}
+static void diagClear() {
+#if DEMO_MODE
+  Lock l; S.diag.count = 0; S.diag.nCodes = 0; S.diag.mil = false;
+#else
+  obd_diag_clear();
+#endif
+}
 static void callAction(bool accept) {
 #if DEMO_MODE
   Lock l; S.call.active = false;
@@ -33,8 +55,24 @@ static void callAction(bool accept) {
 #endif
 }
 
+static void selectPlaylist(int row) {
+#if DEMO_MODE
+  Lock l;
+  int idx = S.pl.scroll + row;
+  if (idx < S.pl.n) S.pl.sel = idx;
+#else
+  (void)row;    // so o modo demo tem lista; no carro o Spotify do iPhone escolhe a playlist
+#endif
+}
+
 static void doAction(Action a) {
   switch (a) {
+    case A_PLAYLISTS: screen = SC_PLAYLISTS; break;
+    case A_BACK: screen = SC_MUSIC; break;
+    case A_PL0: selectPlaylist(0); break;
+    case A_PL1: selectPlaylist(1); break;
+    case A_DIAG_REFRESH: diagRefresh(); break;
+    // A_DIAG_CLEAR so age quando o dedo e segurado (veja handleTouch)
     case A_PREV: mediaCmd(4); break;
     case A_NEXT: mediaCmd(3); break;
     case A_PLAYPAUSE: mediaCmd(2); break;
@@ -45,7 +83,20 @@ static void doAction(Action a) {
   }
 }
 
-static void changeScreen(int dir) { screen = (screen + SC_COUNT + dir) % SC_COUNT; }
+static void changeScreen(int dir) {
+  if (screen == SC_PLAYLISTS) {            // fora do ciclo: deslizar pra direita volta pra Musica
+    if (dir < 0) screen = SC_MUSIC;
+    return;
+  }
+  screen = (screen + SC_COUNT + dir) % SC_COUNT;
+}
+
+static void scrollPlaylists(int dir) {
+  Lock l;
+  int maxScroll = S.pl.n > 2 ? S.pl.n - 2 : 0;
+  int v = (int)S.pl.scroll + dir;
+  S.pl.scroll = (uint8_t)constrain(v, 0, maxScroll);
+}
 
 // ------------------------------------------------------------ alertas do motor
 static void updateAlerts() {
@@ -80,7 +131,9 @@ static void handleButtons(uint32_t now) {
   { Lock l; callOn = S.call.active; alertOn = S.alert.active; }
   if (!a && lastA && now - tA > 250) {
     tA = now;
-    if (callOn) doAction(A_ANSWER); else changeScreen(+1);
+    if (callOn) doAction(A_ANSWER);
+    else if (screen == SC_PLAYLISTS) screen = SC_MUSIC;
+    else changeScreen(+1);
   }
   if (!b && lastB && now - tB > 250) {
     tB = now;
@@ -99,8 +152,15 @@ static void handleTouch() {
   bool overlay;
   { Lock l; overlay = S.call.active || S.alert.active; }
   if (ev.type == TOUCH_TAP) doAction(ui_hit(ev.x, ev.y));
+  else if (ev.type == TOUCH_HOLD) {
+    if (!overlay && screen == SC_DIAG && ui_hit(ev.x, ev.y) == A_DIAG_CLEAR) diagClear();
+  }
   else if (!overlay && ev.type == TOUCH_SWIPE_LEFT) changeScreen(+1);
   else if (!overlay && ev.type == TOUCH_SWIPE_RIGHT) changeScreen(-1);
+  else if (!overlay && screen == SC_MUSIC && ev.type == TOUCH_SWIPE_UP) volumeCmd(true);
+  else if (!overlay && screen == SC_MUSIC && ev.type == TOUCH_SWIPE_DOWN) volumeCmd(false);
+  else if (!overlay && screen == SC_PLAYLISTS && ev.type == TOUCH_SWIPE_UP) scrollPlaylists(+1);
+  else if (!overlay && screen == SC_PLAYLISTS && ev.type == TOUCH_SWIPE_DOWN) scrollPlaylists(-1);
 }
 
 // ------------------------------------------------------------ brilho
@@ -134,6 +194,13 @@ static void demoInit() {
   strcpy(S.nav.eta, "12 min"); strcpy(S.nav.arrive, "09:24"); strcpy(S.nav.remain, "4,8 km");
   S.engine.conn = true;
   S.engine.hasTemp = S.engine.hasRpm = S.engine.hasVolt = S.engine.hasKmpl = true;
+  S.gps.present = S.gps.fix = true; S.gps.sats = 9; S.gps.speedKmh = 48;
+  S.diag.has = true; S.diag.mil = true; S.diag.count = 2; S.diag.nCodes = 2;
+  strcpy(S.diag.codes[0], "P0171"); strcpy(S.diag.codes[1], "P0420");
+  static const char* names[] = {"Musicas curtidas", "Estrada", "Rock anos 90", "Treino", "Sertanejo"};
+  static const uint16_t counts[] = {482, 96, 64, 38, 120};
+  S.pl.n = 5; S.pl.sel = 0; S.pl.scroll = 0;
+  for (int i = 0; i < 5; i++) { strcpy(S.pl.name[i], names[i]); S.pl.count[i] = counts[i]; }
 }
 static void demoStep(uint32_t now) {
   if (now - lastDemo < 200) return;
@@ -144,6 +211,7 @@ static void demoStep(uint32_t now) {
   S.engine.rpm = 2350 + 220 * sinf(t / 2);
   S.engine.volt = 14.1f + 0.1f * sinf(t);
   S.engine.kmpl = 11.8f + 0.6f * sinf(t / 5);
+  S.gps.speedKmh = 48 + 6 * sinf(t / 4);
 }
 static void demoSerial() {
   while (Serial.available()) {
@@ -155,6 +223,10 @@ static void demoSerial() {
     } else if (c == 'a') {         // alerta falso: esquenta o motor
       demoHotUntil = millis() + 10000;
     } else if (c == 'n') changeScreen(+1);
+    else if (c == 'd') {           // liga/desliga as duas falhas de exemplo
+      bool on = (S.diag.count == 0);
+      S.diag.count = on ? 2 : 0; S.diag.nCodes = on ? 2 : 0; S.diag.mil = on;
+    }
   }
 }
 #endif
@@ -171,10 +243,11 @@ void setup() {
   Serial.println(haveTouch ? "touch: ok" : "touch: nao encontrado (usando so os botoes)");
 #if DEMO_MODE
   demoInit();
-  Serial.println("DEMO: c=ligacao  a=alerta  n=proxima tela");
+  Serial.println("DEMO: c=ligacao  a=alerta  n=proxima tela  d=falhas de exemplo");
 #else
   ios_begin();
   obd_begin();
+  gps_begin();
 #endif
 }
 
@@ -187,6 +260,7 @@ void loop() {
   demoSerial();
 #else
   ios_loop();
+  gps_loop();
 #endif
   updateAlerts();
   updateBrightness(now);

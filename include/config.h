@@ -57,3 +57,14 @@
 #define VOLUMETRIC_EFF        0.80f
 #define AIR_FUEL_RATIO        13.6f   // gasolina brasileira (E27)
 #define FUEL_DENSITY_G_L      750.0f
+
+// GPS (modulo NMEA, ex.: NEO-6M / NEO-M8N) na UART1. Ligue o TX do modulo no pino GPS_RX_PIN.
+// Os pinos 43/44 sao os "TX/RX" do cabecalho da T-Display S3 (a USB nao usa eles). Confirme no seu pinout.
+#define GPS_RX_PIN 44
+#define GPS_TX_PIN 43
+#define GPS_BAUD   9600
+#define GPS_STALE_MS 3000          // sem frase por esse tempo = GPS "perdido"
+
+// Diagnostico OBD2
+#define DIAG_POLL_MS 15000         // de quanto em quanto tempo olha se apareceu falha nova
+#define TOUCH_HOLD_MS 1200         // quanto tempo segurar o dedo pra apagar as falhas
